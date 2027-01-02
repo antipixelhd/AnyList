@@ -50,7 +50,9 @@ def normalize_country_code(value: str | None) -> str | None:
 def _clean_place_name(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
-    cleaned = " ".join(value.strip().split())
+    # Strip sub-district parentheticals (e.g. "Berlin (Bezirk Mitte)" -> "Berlin")
+    base = value.split("(", 1)[0]
+    cleaned = " ".join(base.strip().split())
     if not cleaned:
         return None
     return cleaned[:48]

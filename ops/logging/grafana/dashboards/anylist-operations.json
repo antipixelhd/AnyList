@@ -224,12 +224,8 @@
       "id": 201,
       "options": {
         "basemap": {
-          "config": {
-            "attribution": "&copy; OpenStreetMap &copy; CARTO",
-            "url": "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png"
-          },
-          "name": "Dark Basemap",
-          "type": "xyz"
+          "name": "OpenStreetMap",
+          "type": "osm-standard"
         },
         "controls": {"mouseWheelZoom": true, "showAttribution": true, "showDebug": false, "showScale": false, "showZoom": true},
         "layers": [
@@ -251,7 +247,7 @@
         "tooltip": {"mode": "details"},
         "view": {"allLayers": true, "id": "zero", "lat": 35, "lon": 10, "zoom": 2}
       },
-      "targets": [{"expr": "sum by (location, country, lat, lon) (round(increase(anylist_http_requests_by_location_total{deployment_environment=~\"$environment\"}[$__range]))) > 0", "format": "table", "instant": true, "refId": "A"}],
+      "targets": [{"expr": "sum by (location, country, lat, lon) (anylist_http_requests_by_location_total{deployment_environment=~\"$environment\"}) > 0", "format": "table", "instant": true, "refId": "A"}],
       "title": "Access Map",
       "type": "geomap"
     },
@@ -261,7 +257,7 @@
       "gridPos": {"h": 10, "w": 9, "x": 15, "y": 9},
       "id": 202,
       "options": {"displayMode": "gradient", "namePlacement": "auto", "orientation": "horizontal", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "showUnfilled": true, "valueMode": "color"},
-      "targets": [{"expr": "topk(10, sum by (location) (round(increase(anylist_http_requests_by_location_total{deployment_environment=~\"$environment\"}[$__range])))) > 0", "instant": true, "legendFormat": "{{location}}", "refId": "A"}],
+      "targets": [{"expr": "topk(10, sum by (location) (anylist_http_requests_by_location_total{deployment_environment=~\"$environment\"})) > 0", "instant": true, "legendFormat": "{{location}}", "refId": "A"}],
       "title": "Top Locations",
       "type": "bargauge"
     },
@@ -489,5 +485,5 @@
   "time": {"from": "now-6h", "to": "now"},
   "title": "AnyList Operations",
   "uid": "anylist-operations",
-  "version": 3
+  "version": 4
 }

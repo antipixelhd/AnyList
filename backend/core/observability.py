@@ -314,6 +314,7 @@ def configure(*, _exporter_factory: Callable[[str, ObservabilityConfig], Any] | 
         resource = Resource.create(
             {
                 "service.name": config.service_name,
+                "service.instance.id": f"{config.service_name}-{config.environment}",
                 "deployment.environment": config.environment,
             }
         )
